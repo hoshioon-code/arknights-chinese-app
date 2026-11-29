@@ -65,7 +65,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 function sample(a, n) { return shuffle(a).slice(0, n); }
 const KIND_BADGE = { general: ['一般語', 'badge-general'], proper: ['固有名詞', 'badge-proper'], term: ['専門用語', 'badge-term'] };
-const APP_VERSION = 35; // keep in sync with the SW shell version (akcn-shell-v35)
+const APP_VERSION = 36; // keep in sync with the SW shell version (akcn-shell-v36)
 const POS_LABEL = { noun: '名詞', verb: '動詞', adj: '形容詞', adv: '副詞', pron: '代名詞', other: 'その他' };
 
 // ---------------- data ----------------
@@ -138,12 +138,17 @@ function playText(text, btn) {
   clearHL();
   audioEl.src = AUDIO_MAP[text];
   audioEl.play().catch(() => {});
-  const box = btn ? findSentenceEl(btn) : null;
-  const spans = box ? [...box.querySelectorAll('span')].map(el => ({ el, w: Math.max(1, el.textContent.length) })) : [];
-  let pySpans = [];
-  if (box && box.parentElement) {
-    const pyBox = box.parentElement.querySelector(':scope > .q-py');
-    if (pyBox) pySpans = [...pyBox.querySelectorAll('.py-seg')];
+  let spans = [], pySpans = [];
+  if (btn && btn.classList && btn.classList.contains('choice')) {
+    // a tapped choice: highlight the word segments inside the button itself
+    spans = [...btn.querySelectorAll('.cseg')].map(el => ({ el, w: Math.max(1, el.textContent.length) }));
+  } else {
+    const box = btn ? findSentenceEl(btn) : null;
+    spans = box ? [...box.querySelectorAll('span')].map(el => ({ el, w: Math.max(1, el.textContent.length) })) : [];
+    if (box && box.parentElement) {
+      const pyBox = box.parentElement.querySelector(':scope > .q-py');
+      if (pyBox) pySpans = [...pyBox.querySelectorAll('.py-seg')];
+    }
   }
   hlState = { spans, pySpans, btn: btn || null, total: spans.reduce((a, s) => a + s.w, 0) };
   if (btn) btn.classList.add('playing');
@@ -171,6 +176,15 @@ function segHTML(line, hlWord) {
     const gi = SEG_REG.length; SEG_REG.push(s);
     const tgt = hlWord && s[0] === hlWord ? ' target' : '';
     return `<span class="seg${cls}${tgt}" data-seg="${gi}">${esc(s[0])}</span>`;
+  }).join('');
+}
+// Segments inside a choice button: same word split as segHTML but without
+// data-seg, so tapping a word still selects the choice instead of opening
+// the word sheet. Playback highlights the .cseg currently being spoken.
+function choiceSegHTML(line) {
+  return (line.seg || []).map(s => {
+    const cls = store.data.settings.pos && s[2] !== 'other' ? ` pos-${s[2]}` : '';
+    return `<span class="cseg${cls}">${esc(s[0])}</span>`;
   }).join('');
 }
 // Per-segment pinyin mirroring segHTML's order, so playback highlighting can
@@ -895,7 +909,7 @@ function buildSentenceQuestions(ep, chapterPool) {
     const dir = i % 2 === 0 ? 'z2j' : 'j2z';
     const others = sample(pool.filter(x => x.key !== l.key), 3);
     const choices = shuffle([l, ...others].map(o => ({
-      label: dir === 'z2j' ? o.jp : o.zh, ok: o.key === l.key
+      label: dir === 'z2j' ? o.jp : o.zh, ok: o.key === l.key, line: o
     })));
     return { type: 'sentence', dir, line: l, epId: ep.id, choices, mistake: { t: 's', ep: ep.id, line: l.idx } };
   });
@@ -1003,7 +1017,7 @@ async function startReview() {
       const line = { ...ep.lines[m.line], idx: m.line, key: m.ep + ':' + m.line };
       const others = sample(pool.filter(x => x.key !== line.key), 3);
       const dir = Math.random() < 0.5 ? 'z2j' : 'j2z';
-      qs.push({ type: 'sentence', dir, line, epId: m.ep, choices: shuffle([line, ...others].map(o => ({ label: dir === 'z2j' ? o.jp : o.zh, ok: o.key === line.key }))), mistake: m });
+      qs.push({ type: 'sentence', dir, line, epId: m.ep, choices: shuffle([line, ...others].map(o => ({ label: dir === 'z2j' ? o.jp : o.zh, ok: o.key === line.key, line: o }))), mistake: m });
     } else if (m.t === 'w') {
       const v = vocabMap[m.w]; if (!v) continue;
       const target = { w: v.w, py: v.py, cls: 'other', gloss: v.gloss, kind: v.kind, exZh: '', exJp: '' };
@@ -1085,7 +1099,7 @@ function renderQuestion() {
     <div class="small muted" style="margin-bottom:8px">${esc(L.title)} ・ ${L.idx + 1} / ${total} 問</div>
     <div class="q-card">${prompt}
       <div class="choices">
-        ${q.choices.map((c, i) => `<button class="choice" data-choice="${i}">${esc(c.label)}</button>`).join('')}
+        ${q.choices.map((c, i) => `<button class="choice" data-choice="${i}">${c.line && c.line.zh === c.label && c.line.seg && c.line.seg.length ? choiceSegHTML(c.line) : esc(c.label)}</button>`).join('')}
       </div>
       <div id="fb"></div>
     </div>
@@ -1106,7 +1120,7 @@ function renderQuestion() {
     $view.querySelectorAll('[data-choice]').forEach(x => x.classList.toggle('sel', +x.getAttribute('data-choice') === L.sel));
     document.getElementById('btn-check').disabled = false;
     const c = q.choices[L.sel];
-    if (c && hasAudio(c.label)) playText(c.label);
+    if (c && hasAudio(c.label)) playText(c.label, b);
   }));
   document.getElementById('btn-check').addEventListener('click', judge);
 }
